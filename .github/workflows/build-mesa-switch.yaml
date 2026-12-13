@@ -1,15 +1,20 @@
-name: Build Mesa Switch (NVK)
+name: Build Mesa Switch (NVK only)
 
 on:
   workflow_dispatch:
     inputs:
       allow_dirty:
-        description: "Pasar ALLOW_DIRTY=1 si aplica"
+        description: "Pasar ALLOW_DIRTY=1 si el script lo soporta"
         required: false
         default: "0"
+      verify_symbols:
+        description: "Inspeccionar libvulkan.a (ar/nm) antes de empaquetar"
+        required: false
+        type: boolean
+        default: true
 
 jobs:
-  build-nvk:
+  build-nvk-only:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -17,29 +22,47 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Check build scripts
+      - name: Verify build-switch.sh exists
         run: |
-          ls -la build-*.sh Docker* switch_cross_file.txt 2>/dev/null || true
+          ls -la build-switch.sh Docker* 2>/dev/null || true
+          test -x ./build-switch.sh || chmod +x ./build-switch.sh
 
-      - name: Build with Docker script
+      - name: Build NVK static library via Docker
         env:
           ALLOW_DIRTY: ${{ inputs.allow_dirty }}
         run: |
-          chmod +x ./build-switch.sh
           ./build-switch.sh
 
-      - name: Package static artifacts
+      - name: Inspect libvulkan.a archives and symbols
+        if: ${{ inputs.verify_symbols }}
         run: |
-          mkdir -p dist-ci
-          find builddir-switch mesa-install dist -maxdepth 4 2>/dev/null || true
-          tar -czf dist-ci/mesa-switch-artifacts.tar.gz \
-            $( [ -d builddir-switch ] && echo builddir-switch ) \
-            $( [ -d mesa-install ] && echo mesa-install ) \
-            $( [ -d dist ] && echo dist )
+          echo "=== Static libraries in builddir-switch ==="
+          find builddir-switch -name "*.a" -ls 2>/dev/null || true
 
-      - name: Upload artifact
+          LIBVULKAN=$(find builddir-switch -name "libvulkan.a" | head -n 1 || true)
+          if [ -z "$LIBVULKAN" ]; then
+            echo "ERROR: libvulkan.a not found under builddir-switch"
+            exit 1
+          fi
+
+          echo "=== Target: $LIBVULKAN ==="
+          AR_BIN=$(command -v aarch64-none-elf-ar || command -v aarch64-linux-gnu-ar || command -v llvm-ar || command -v ar)
+          NM_BIN=$(command -v aarch64-none-elf-nm || command -v aarch64-linux-gnu-nm || command -v llvm-nm || command -v nm)
+
+          "$AR_BIN" -t "$LIBVULKAN" | head -n 80
+          echo "--- Rust / NVK / Nouveau symbol check ---"
+          "$NM_BIN" -g --defined-only "$LIBVULKAN" 2>/dev/null | grep -iE "nvk|rust|nouveau|vk_" | head -n 60 || true
+
+      - name: Package NVK artifact
+        run: |
+          mkdir -p dist-nvk
+          find builddir-switch -maxdepth 4 2>/dev/null || true
+          tar -czf dist-nvk/mesa-26.3.1-switch-nvk-only.tar.gz builddir-switch
+          sha256sum dist-nvk/mesa-26.3.1-switch-nvk-only.tar.gz
+
+      - name: Upload NVK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mesa-switch-nvk
-          path: dist-ci/mesa-switch-artifacts.tar.gz
+          name: mesa-26.3.1-switch-nvk-only
+          path: dist-nvk/mesa-26.3.1-switch-nvk-only.tar.gz
           retention-days: 14
