@@ -1,0 +1,45 @@
+name: Build Mesa Switch (NVK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      allow_dirty:
+        description: "Pasar ALLOW_DIRTY=1 si aplica"
+        required: false
+        default: "0"
+
+jobs:
+  build-nvk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check build scripts
+        run: |
+          ls -la build-*.sh Docker* switch_cross_file.txt 2>/dev/null || true
+
+      - name: Build with Docker script
+        env:
+          ALLOW_DIRTY: ${{ inputs.allow_dirty }}
+        run: |
+          chmod +x ./build-switch.sh
+          ./build-switch.sh
+
+      - name: Package static artifacts
+        run: |
+          mkdir -p dist-ci
+          find builddir-switch mesa-install dist -maxdepth 4 2>/dev/null || true
+          tar -czf dist-ci/mesa-switch-artifacts.tar.gz \
+            $( [ -d builddir-switch ] && echo builddir-switch ) \
+            $( [ -d mesa-install ] && echo mesa-install ) \
+            $( [ -d dist ] && echo dist )
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-switch-nvk
+          path: dist-ci/mesa-switch-artifacts.tar.gz
+          retention-days: 14
